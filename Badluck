@@ -1,0 +1,266 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - name: Write source
+        run: |
+          mkdir -p app/src/main/java/t
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.tweaks.coloros'
+            compileSdk 35
+            defaultConfig { minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          dependencies {
+            implementation 'dev.rikka.shizuku:api:13.1.5'
+            implementation 'dev.rikka.shizuku:provider:13.1.5'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="My Tweaks" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <provider android:name="rikka.shizuku.ShizukuProvider"
+                android:authorities="${applicationId}.shizuku" android:exported="true"
+                android:multiprocess="false"
+                android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/t/MainActivity.java <<'EOF'
+          package com.tweaks.coloros;
+
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.content.res.ColorStateList;
+          import android.graphics.drawable.*;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.widget.*;
+          import java.io.*;
+          import java.lang.reflect.Method;
+          import rikka.shizuku.Shizuku;
+
+          public class MainActivity extends Activity {
+            static final String[][] T = {
+              {"Always max refresh rate (uses more battery)",
+                "system peak_refresh_rate max", "system min_refresh_rate max"},
+              {"Faster animations (0.7x)",
+                "global window_animation_scale 0.7", "global transition_animation_scale 0.7",
+                "global animator_duration_scale 0.7"},
+              {"Extra always-on display modes (uses more battery)",
+                "secure full_screen_aod 1", "secure panoramic_aod_enable 1",
+                "secure oplus_keyguard_panoramic_aod_support 1",
+                "secure oplus_keyguard_panoramic_aod_all_day_support 1",
+                "secure Setting_AodState 1", "secure Setting_AodState_Local 1",
+                "secure Setting_AodUserEnergySavingSet 0", "secure Setting_UserEnergySavingSet 0"},
+              {"Blurred panels",
+                "system system_material_blur_enable 1",
+                "system system_material_blur_changed_by_user 1",
+                "global disable_window_blurs 0", "prop debug.systemui.gaussblur_level 1"},
+              {"Edge highlight", "system system_material_stroke_enable 1"},
+              {"See-through live alerts", "prop debug.systemui.anim_level 1"},
+              {"Wallpaper blur on app open", "system animationBlurrySwitch 1"}
+            };
+            SharedPreferences p;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              p = getSharedPreferences("s", 0);
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setPadding(48, 48, 48, 48);
+              getWindow().setStatusBarColor(0xFF1A1B4B);
+              getWindow().setNavigationBarColor(0xFF0B3B4F);
+              TextView h = new TextView(this);
+              h.setText("My Tweaks");
+              h.setTextSize(32);
+              h.setTextColor(-1);
+              h.setPadding(12, 24, 0, 48);
+              box.addView(h);
+              for (String[] t : T) {
+                Switch s = new Switch(this);
+                s.setText(t[0]);
+                s.setTextSize(17);
+                glass(s);
+                s.setChecked(p.getBoolean(t[0], false));
+                s.setOnClickListener(v -> {
+                  boolean on = s.isChecked();
+                  if (!ready()) { s.setChecked(!on); return; }
+                  try {
+                    set(t, on);
+                    p.edit().putBoolean(t[0], on).apply();
+                    toast("Done");
+                  } catch (Exception e) {
+                    s.setChecked(!on);
+                    toast(String.valueOf(e));
+                  }
+                });
+                box.addView(s);
+              }
+              Button a = new Button(this);
+              a.setText("Apply (restart System UI)");
+              glass(a);
+              a.setOnClickListener(v -> restart());
+              box.addView(a);
+              Button u = new Button(this);
+              u.setText("Undo everything");
+              glass(u);
+              u.setOnClickListener(v -> undo());
+              box.addView(u);
+              ScrollView sv = new ScrollView(this);
+              sv.setFitsSystemWindows(true);
+              sv.addView(box);
+              sv.setBackground(backdrop());
+              setContentView(sv);
+            }
+
+            // Frosted card: see-through white, bright rim, ripple on touch
+            void glass(TextView v) {
+              GradientDrawable g = new GradientDrawable(
+                  GradientDrawable.Orientation.TL_BR, new int[]{0x45FFFFFF, 0x18FFFFFF});
+              g.setCornerRadius(60);
+              g.setStroke(3, 0x66FFFFFF);
+              v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), g, null));
+              v.setTextColor(-1);
+              v.setAllCaps(false);
+              v.setStateListAnimator(null);
+              v.setPadding(48, 52, 48, 52);
+              LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+              lp.bottomMargin = 32;
+              v.setLayoutParams(lp);
+              if (v instanceof Switch) {
+                ColorStateList c = new ColorStateList(
+                    new int[][]{{android.R.attr.state_checked}, {}},
+                    new int[]{0xFF7DF9FF, 0xFFCCCCDD});
+                ((Switch) v).setThumbTintList(c);
+                ((Switch) v).setTrackTintList(c.withAlpha(110));
+              }
+            }
+
+            Drawable backdrop() {
+              GradientDrawable base = new GradientDrawable(
+                  GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF1A1B4B, 0xFF0B3B4F});
+              return new LayerDrawable(new Drawable[]{base,
+                  light(0xCC8B5CF6, 0.1f, 0.15f), light(0x99EC4899, 0.95f, 0.5f),
+                  light(0x8806B6D4, 0.15f, 0.85f)});
+            }
+
+            Drawable light(int color, float x, float y) {
+              GradientDrawable g = new GradientDrawable();
+              g.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+              g.setColors(new int[]{color, color & 0x00FFFFFF});
+              g.setGradientCenter(x, y);
+              g.setGradientRadius(750);
+              return g;
+            }
+
+            boolean ready() {
+              if (!Shizuku.pingBinder()) { toast("Start Shizuku first"); return false; }
+              if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                Shizuku.requestPermission(1);
+                return false;
+              }
+              return true;
+            }
+
+            // Saves your original value first, so OFF puts it back
+            void set(String[] t, boolean on) throws Exception {
+              for (int i = 1; i < t.length; i++) {
+                String[] k = t[i].split(" ");
+                boolean prop = k[0].equals("prop");
+                String name = prop ? k[1] : k[0] + " " + k[1];
+                String key = "old " + name;
+                if (on) {
+                  if (!p.contains(key)) {
+                    String old = sh((prop ? "getprop " : "settings get ") + name);
+                    p.edit().putString(key, old).commit();
+                  }
+                  String val = k[2].equals("max") ? maxHz() : k[2];
+                  sh((prop ? "setprop " : "settings put ") + name + " " + val);
+                } else if (p.contains(key)) {
+                  String old = p.getString(key, "");
+                  if (prop) sh("setprop " + name + " '" + old + "'");
+                  else if (old.equals("null")) sh("settings delete " + name);
+                  else sh("settings put " + name + " '" + old + "'");
+                  p.edit().remove(key).commit();
+                }
+              }
+            }
+
+            String maxHz() {
+              float m = 60;
+              for (android.view.Display.Mode d :
+                  getWindowManager().getDefaultDisplay().getSupportedModes())
+                m = Math.max(m, d.getRefreshRate());
+              return String.valueOf(m);
+            }
+
+            void undo() {
+              if (!ready()) return;
+              try {
+                for (String[] t : T) {
+                  set(t, false);
+                  p.edit().putBoolean(t[0], false).apply();
+                }
+                toast("Restored. Reboot to finish");
+              } catch (Exception e) { toast(String.valueOf(e)); }
+              recreate();
+            }
+
+            void restart() {
+              if (!ready()) return;
+              if (System.currentTimeMillis() - p.getLong("r", 0) < 120000) {
+                toast("Wait 2 minutes before restarting again");
+                return;
+              }
+              try {
+                for (String[] t : T)
+                  if (p.getBoolean(t[0], false))
+                    for (String c : t) if (c.startsWith("prop ")) sh("set" + c);
+                p.edit().putLong("r", System.currentTimeMillis()).commit();
+                sh("am crash com.android.systemui");
+              } catch (Exception e) { toast(String.valueOf(e)); }
+            }
+
+            String sh(String c) throws Exception {
+              Method m = Shizuku.class.getDeclaredMethod(
+                  "newProcess", String[].class, String[].class, String.class);
+              m.setAccessible(true);
+              Process pr = (Process) m.invoke(null, new String[]{"sh", "-c", c + " 2>&1"}, null, null);
+              BufferedReader r = new BufferedReader(new InputStreamReader(pr.getInputStream()));
+              StringBuilder o = new StringBuilder();
+              for (String l; (l = r.readLine()) != null; ) o.append(l);
+              if (pr.waitFor() != 0) throw new IOException(o.toString());
+              return o.toString();
+            }
+
+            void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create v${{ github.run_number }} app/build/outputs/apk/debug/app-debug.apk --title APK --notes Build
